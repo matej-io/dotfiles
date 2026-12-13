@@ -14,7 +14,7 @@ Target OS: Ubuntu.
 
 On the remote Ubuntu machine:
 
-1. Install `git` if missing.
+1. Install `git` and the GitHub CLI (`gh`) if missing.
 2. Clone this repo to `~/.config/dotfiles`.
 3. Install `zsh` and the plugins this repo's `.zshrc` loads, then make `zsh` the login shell.
 4. Make the remote `~/.zshrc` source this project's `zsh/.zshrc`.
@@ -52,9 +52,10 @@ ssh user@host 'set -e
 . /etc/os-release
 echo "$ID $VERSION_ID"
 command -v git || true
+command -v gh || true
 command -v zsh || true
 sudo DEBIAN_FRONTEND=noninteractive apt-get update
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y git zsh zsh-autosuggestions zsh-syntax-highlighting
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y git gh zsh zsh-autosuggestions zsh-syntax-highlighting
 '
 ```
 
@@ -155,6 +156,7 @@ test -f /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
 test -d "$HOME/.config/dotfiles/.git"
 grep -Fqx "source ~/.config/dotfiles/zsh/.zshrc" "$HOME/.zshrc"
 test ! -f "$HOME/.zshenv" || echo "NOTE: ~/.zshenv exists (left untouched)"
+gh --version
 git config --global --get user.email
 git config --global --get user.name
 git config --global --get alias.co
@@ -164,12 +166,24 @@ zsh -ic "command -v zsh; echo PATH_OK; alias l"
 
 `zsh -ic` should load the sourced config without errors. `alias l` should resolve (`ls -al`). If plugin files are missing, zsh should still start — `.zshrc` sources them only when present — but treat missing plugin packages as a failed setup.
 
+## Optional GitHub sign-in
+
+For GitHub API operations such as opening pull requests, have the human run these commands from the Mac. The `-t` flag allows interactive sign-in as the remote user.
+
+```sh
+ssh -t user@host 'gh auth login --hostname github.com --web'
+ssh user@host 'gh auth status --hostname github.com'
+```
+
+Follow the browser prompts on the Mac. If SSH pushes already work, choose SSH and skip uploading another key.
+
 ## Done when
 
 - Remote login shell is zsh.
 - `~/.config/dotfiles` is a clone of `https://github.com/matej-io/dotfiles.git`.
 - `~/.zshrc` sources `~/.config/dotfiles/zsh/.zshrc`.
 - `zsh/.zshenv` was not installed.
+- `gh --version` prints the installed GitHub CLI version.
 - `git` `user.name` is `Matej Ukmar` and `user.email` matches the Mac.
 - Aliases `co` and `l` are set globally.
 - Ubuntu packages `zsh-autosuggestions` and `zsh-syntax-highlighting` are installed.
