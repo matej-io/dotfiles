@@ -25,6 +25,7 @@ import {
 } from "./testflight.mjs";
 
 import { loadConfig } from "./config.mjs";
+import { distribute } from "./distribution.mjs";
 const WAIT_INTERVAL_MS = 30_000;
 const WAIT_LIMIT_MS = 30 * 60_000;
 
@@ -39,7 +40,9 @@ Options:
   --version <x.y.z>               Marketing version (default: the project's MARKETING_VERSION).
   --dry-run                       Archive and export an IPA locally; no upload and no tag.
   --allow-provisioning-updates    Let Xcode create or update signing assets.
-  --no-wait                       Do not wait for App Store Connect processing after upload.
+  --no-wait                       Skip processing checks and external distribution.
+  --internal-only                 Skip configured external groups for this release.
+  --what-to-test <text>           Fill empty testing notes for external testers.
   --help                          Show this help.`;
 
 export function parseArgs(args) {
@@ -57,7 +60,13 @@ export function parseArgs(args) {
     else if (arg === "--allow-provisioning-updates")
       options.provisioning = true;
     else if (arg === "--no-wait") options.wait = false;
-    else if (arg === "--ref" || arg === "--version") {
+    else if (arg === "--internal-only") options.internalOnly = true;
+    else if (arg === "--what-to-test") {
+      const text = args[++i];
+      if (!text?.trim() || text.startsWith("--"))
+        throw new Error("--what-to-test needs a value.");
+      options.whatToTest = text;
+    } else if (arg === "--ref" || arg === "--version") {
       const value = args[++i];
       if (!value || value.startsWith("--"))
         throw new Error(`${arg} needs a value.\n\n${usage}`);
@@ -306,21 +315,19 @@ export function verifyArchiveExtras(config, appPath) {
   }
 }
 
-async function waitForProcessing(api, appId, version, build) {
+async function waitForProcessing(api, appId, version, build, external) {
   const deadline = Date.now() + WAIT_LIMIT_MS;
   let result;
   for (;;) {
     result = await status(api, appId, version, build);
+    const betaState = external ? result.externalState : result.internalState;
     const settled =
-      result.ready ||
       ["FAILED", "INVALID"].includes(result.state) ||
       result.expired ||
-      (result.state === "VALID" &&
-        result.internalState &&
-        result.internalState !== "PROCESSING");
+      (result.state === "VALID" && betaState && betaState !== "PROCESSING");
     if (settled || Date.now() > deadline) return result;
     console.log(
-      `  ${new Date().toISOString().slice(11, 19)} ${result.state}${result.internalState ? ` / ${result.internalState}` : ""}`,
+      `  ${new Date().toISOString().slice(11, 19)} ${result.state}${betaState ? ` / ${betaState}` : ""}`,
     );
     await new Promise((resolve) => setTimeout(resolve, WAIT_INTERVAL_MS));
   }
@@ -339,6 +346,8 @@ export async function main(args) {
 
   const repo = git(["rev-parse", "--show-toplevel"]);
   const config = loadConfig(repo);
+  const external =
+    !options.internalOnly && Boolean(config.externalGroups?.length);
   const projectArgs = config.workspace
     ? ["-workspace", config.workspace]
     : ["-project", config.project];
@@ -582,7 +591,13 @@ export async function main(args) {
 
     if (options.wait) {
       log("Waiting for App Store Connect processing (up to 30 minutes)");
-      const result = await waitForProcessing(api, target.id, version, build);
+      const result = await waitForProcessing(
+        api,
+        target.id,
+        version,
+        build,
+        external,
+      );
       record.processing = result;
       save();
       console.log(`  ${JSON.stringify(result)}`);
@@ -596,6 +611,22 @@ export async function main(args) {
         console.log(
           "  Not yet available to internal testers; check App Store Connect later.",
         );
+      if (external) {
+        log(`Distributing to ${config.externalGroups.join(", ")}`);
+        record.distribution = await distribute(
+          api,
+          target,
+          result,
+          config.externalGroups,
+          options.whatToTest,
+        );
+        save();
+        console.log(`  ${record.distribution.outcome}`);
+      }
+    } else if (external) {
+      console.log(
+        `  External distribution skipped. After processing, run: testflight distribute ${version} ${build}`,
+      );
     }
     console.log(
       `\nReleased ${version} (${build}) from ${sha.slice(0, 12)} as ${tag}.`,
@@ -605,6 +636,17 @@ export async function main(args) {
   } catch (error) {
     record.error = error.message;
     if (existsSync(root)) save();
+    if (
+      record.tagged &&
+      external &&
+      !record.distribution &&
+      options.wait &&
+      !["FAILED", "INVALID"].includes(record.processing?.state)
+    ) {
+      console.error(
+        `Build uploaded and tagged. Check testflight status ${record.version} ${record.build}. To resume external distribution, run: testflight distribute ${record.version} ${record.build}`,
+      );
+    }
     if (record.outcome === "upload-started") {
       const uploadLog = join(root, "upload.log");
       const text = existsSync(uploadLog) ? readFileSync(uploadLog, "utf8") : "";

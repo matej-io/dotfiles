@@ -76,6 +76,11 @@ test("invalid project policy fails before any release action", () => {
     { appDir: "../other" },
     { secretsFile: "/secret" },
     { teamId: "wrong" },
+    { externalGroups: "Beta" },
+    { externalGroups: ["Beta", "Beta"] },
+    { externalGroups: [""] },
+    { externalGroups: [" Beta"] },
+    { externalGroups: [true] },
     { preflight: [{ command: "sh", args: "echo x", cwd: "." }] },
     { artifactDir: "." },
   ]) {

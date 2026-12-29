@@ -40,6 +40,18 @@ export function validateConfig(c) {
     throw new Error("Invalid TestFlight tagPrefix.");
   if (Boolean(c.workspace) === Boolean(c.project))
     throw new Error("Configure exactly one Xcode workspace or project.");
+  const groups = c.externalGroups;
+  if (
+    groups !== undefined &&
+    (!Array.isArray(groups) ||
+      groups.some(
+        (name) => typeof name !== "string" || !name || name !== name.trim(),
+      ) ||
+      new Set(groups).size !== groups.length)
+  )
+    throw new Error(
+      "externalGroups must be an array of unique, nonempty group names.",
+    );
   for (const key of [
     "appDir",
     "artifactDir",

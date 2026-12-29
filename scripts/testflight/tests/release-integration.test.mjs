@@ -114,11 +114,18 @@ else if(a.includes('archive')) {
     `import fs from 'node:fs';
 globalThis.fetch=async (url,options)=>{
  const c=JSON.parse(fs.readFileSync('config/testflight.json'));const u=new URL(url);let data;
- if(u.pathname==='/v1/apps'){if(u.searchParams.get('filter[bundleId]')!==c.bundleId)throw Error('wrong app');data=[{id:'app',attributes:{bundleId:c.bundleId}}];}
+ if(options.method!=='GET'){
+   fs.appendFileSync(process.env.WRITES,JSON.stringify([options.method,u.pathname,JSON.parse(options.body).data])+'\\n');
+   if(process.env.FAIL_REVIEW && u.pathname==='/v1/betaAppReviewSubmissions') return new Response(null,{status:503});
+   return u.pathname.endsWith('/relationships/betaGroups') ? new Response(null,{status:204}) : Response.json({data:{}});
+ }
+ if(u.pathname==='/v1/apps'){if(u.searchParams.get('filter[bundleId]')!==c.bundleId)throw Error('wrong app');data=[{id:'app',attributes:{bundleId:c.bundleId,primaryLocale:'en-US'}}];}
+ else if(u.pathname==='/v1/apps/app/betaGroups')data=[{id:'beta',attributes:{name:'Hilma External',isInternalGroup:false}}];
+ else if(u.pathname==='/v1/builds/build/betaBuildLocalizations')data=[{id:'en',attributes:{locale:'en-US',whatsNew:null}}];
  else if(u.pathname.endsWith('/buildUploads'))data=[{attributes:{cfBundleVersion:'5'}}];
- else if(u.pathname==='/v1/builds')data=u.searchParams.has('filter[version]')?[{id:'build',attributes:{processingState:'VALID',expired:false}}]:[{attributes:{version:'5'}}];
+ else if(u.pathname==='/v1/builds')data=u.searchParams.has('filter[version]')?[{id:'build',attributes:{processingState:'VALID',expired:false,buildAudienceType:'APP_STORE_ELIGIBLE'}}]:[{attributes:{version:'5'}}];
  else if(u.pathname.endsWith('/preReleaseVersion'))data={attributes:{version:'2.1.0',platform:'IOS'}};
- else if(u.pathname.endsWith('/buildBetaDetail'))data={attributes:{internalBuildState:'IN_BETA_TESTING'}};
+ else if(u.pathname.endsWith('/buildBetaDetail'))data={id:'detail',attributes:{internalBuildState:'IN_BETA_TESTING',externalBuildState:'READY_FOR_BETA_SUBMISSION',autoNotifyEnabled:false}};
  else if(u.pathname==='/v1/betaGroups'){if(u.searchParams.has('filter[app]'))throw Error('redundant relationship filter');data=[{id:'group',attributes:{isInternalGroup:true}}];}
  else throw Error('unexpected URL');
  return {ok:true,json:async()=>({data})};
@@ -134,6 +141,7 @@ globalThis.fetch=async (url,options)=>{
     PATH: `${bin}:${process.env.PATH}`,
     FAKE_KEY: key,
     CALLS: join(root, "calls"),
+    WRITES: join(root, "writes"),
     NODE_OPTIONS: `--import=${mock}`,
   };
   delete env.OP_SERVICE_ACCOUNT_TOKEN;
@@ -155,6 +163,7 @@ for (const name of ["hilma", "isum", "calorie"]) {
     const run = readdirSync(base)[0];
     const record = JSON.parse(readFileSync(join(base, run, "release.json")));
     assert.equal(record.outcome, "exported");
+    assert.equal(existsSync(f.env.WRITES), false);
     assert.equal(record.build, "6");
     assert.match(record.toolRevision, /^[0-9a-f]{40}$/);
     assert.equal(git(f.repo, "tag"), "");
@@ -174,6 +183,7 @@ test("upload flow tags the released commit and detects internal availability", (
   const record = JSON.parse(readFileSync(join(base, run, "release.json")));
   assert.equal(record.outcome, "uploaded");
   assert.equal(record.processing.ready, true);
+  assert.equal(existsSync(f.env.WRITES), false);
   assert.equal(git(f.repo, "tag"), "testflight/calorie-2.1.0-6");
   assert.equal(
     git(f.remote, "rev-parse", "testflight/calorie-2.1.0-6^{commit}"),
@@ -210,4 +220,94 @@ test("release policy drift is rejected before building", (t) => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /config differs/);
   assert.equal(existsSync(f.env.CALLS), false);
+});
+
+const writes = (f) =>
+  readFileSync(f.env.WRITES, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+
+test("Hilma release fills testing notes, enables notifications, links the group and submits", (t) => {
+  const f = fixture(t, "hilma");
+  const result = f.invoke(["release", "--what-to-test", "Try search"], {
+    EXPECT_UPLOAD: "1",
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const base = join(f.repo, f.c.artifactDir);
+  const record = JSON.parse(
+    readFileSync(join(base, readdirSync(base)[0], "release.json")),
+  );
+  assert.equal(record.distribution.outcome, "Submitted for Beta App Review");
+  assert.deepEqual(record.distribution.groups, ["Hilma External"]);
+  assert.deepEqual(writes(f), [
+    [
+      "PATCH",
+      "/v1/betaBuildLocalizations/en",
+      {
+        type: "betaBuildLocalizations",
+        id: "en",
+        attributes: { whatsNew: "Try search" },
+      },
+    ],
+    [
+      "PATCH",
+      "/v1/buildBetaDetails/detail",
+      {
+        type: "buildBetaDetails",
+        id: "detail",
+        attributes: { autoNotifyEnabled: true },
+      },
+    ],
+    [
+      "POST",
+      "/v1/builds/build/relationships/betaGroups",
+      [{ type: "betaGroups", id: "beta" }],
+    ],
+    [
+      "POST",
+      "/v1/betaAppReviewSubmissions",
+      {
+        type: "betaAppReviewSubmissions",
+        relationships: { build: { data: { type: "builds", id: "build" } } },
+      },
+    ],
+  ]);
+});
+
+for (const flag of ["--no-wait", "--internal-only"]) {
+  test(`Hilma release ${flag} skips external distribution`, (t) => {
+    const f = fixture(t, "hilma");
+    const result = f.invoke(["release", flag], { EXPECT_UPLOAD: "1" });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(existsSync(f.env.WRITES), false);
+    if (flag === "--no-wait")
+      assert.match(result.stdout, /testflight distribute 2.1.0 6/);
+  });
+}
+
+test("distribute targets an existing iOS version without Xcode or tags", (t) => {
+  const f = fixture(t, "hilma");
+  const wrong = f.invoke(["distribute", "2.2.0", "6"]);
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /NOT_FOUND/);
+  assert.equal(existsSync(f.env.WRITES), false);
+  const result = f.invoke(["distribute", "2.1.0", "6"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(writes(f)[0][2].attributes.whatsNew, /TestFlight/);
+  assert.equal(existsSync(f.env.CALLS), false);
+  assert.equal(git(f.repo, "tag"), "");
+});
+
+test("uncertain review submission is never replayed and gives a recovery command", (t) => {
+  const f = fixture(t, "hilma");
+  const result = f.invoke(["release"], {
+    EXPECT_UPLOAD: "1",
+    FAIL_REVIEW: "1",
+  });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /testflight distribute 2.1.0 6/);
+  assert.match(result.stderr, /HTTP 503/);
+  assert.equal(writes(f).length, 4);
+  assert.equal(git(f.repo, "tag"), "testflight/2.1.0-6");
 });

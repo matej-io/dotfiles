@@ -4,12 +4,13 @@ import { run } from "./with-op-token.mjs";
 
 const usage = `Usage: testflight [--repo <path>] <command> [options]
 
-  check                    Validate credential formats (no Apple request)
-  config                   Validate and display the project profile (no credentials)
-  release                  Archive, upload, tag, and wait for processing
-  status <version> <build>  Check internal TestFlight availability
-  next-build <local-build> Calculate the next build number
-  whats-new [--all]        Changes since the most recent TestFlight tag
+  check                         Validate credential formats (no Apple request)
+  config                        Display the project profile (no credentials)
+  release                       Archive, upload, tag, and distribute to configured groups
+  distribute <version> <build>  Distribute an existing build to externalGroups
+  status <version> <build>      Check processing, testing states and assigned groups
+  next-build <local-build>      Calculate the next build number
+  whats-new [--all]             Changes since the most recent TestFlight tag
 
 release --dry-run exports locally without uploading or tagging.
 Use <command> --help for options. Project policy: config/testflight.json.`;
@@ -30,6 +31,7 @@ export async function main(args) {
       "check",
       "config",
       "release",
+      "distribute",
       "status",
       "next-build",
       "whats-new",
@@ -39,6 +41,8 @@ export async function main(args) {
   const file = (name) => fileURLToPath(new URL(name, import.meta.url));
   // Help must not require credentials or even a configured checkout.
   if (rest.length === 1 && rest[0] === "--help") {
+    if (command === "distribute")
+      return (await import("./testflight.mjs")).main(rest);
     if (command === "release" || command === "whats-new")
       return (await import(file(`testflight-${command}.mjs`))).main(rest);
     console.log(usage);

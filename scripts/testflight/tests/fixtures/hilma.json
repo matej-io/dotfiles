@@ -8,6 +8,7 @@
   "configuration": "AppStore",
   "appDir": "apps/hilma-ios-app",
   "appName": "Hilma",
+  "externalGroups": ["Hilma External"],
   "tagPrefix": "testflight/",
   "artifactDir": ".local/testflight",
   "tokenFile": "~/.config/hilma/op-hilma-platform-dev.token",

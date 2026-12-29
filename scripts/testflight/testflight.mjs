@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Read-only App Store Connect operations. Upload is a separate Xcode command.
+// App Store Connect operations. Upload is a separate Xcode command.
 import { readFileSync } from "node:fs";
 import { sign } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 import { loadConfig } from "./config.mjs";
+import { distribute } from "./distribution.mjs";
 const ORIGIN = "https://api.appstoreconnect.apple.com";
 
 export function token(env = process.env, now = Math.floor(Date.now() / 1000)) {
@@ -54,7 +55,7 @@ export function client(
   fetcher = fetch,
   { sleep = wait, log = console.error } = {},
 ) {
-  const get = async (path) => {
+  const request = async (path, method, data) => {
     const url = new URL(path, ORIGIN);
     // Never send the bearer token to a pagination URL outside Apple's API.
     if (
@@ -70,7 +71,12 @@ export function client(
       let problem;
       try {
         response = await fetcher(url, {
+          method,
+          body: data === undefined ? undefined : JSON.stringify({ data }),
           headers: {
+            ...(data === undefined
+              ? {}
+              : { "Content-Type": "application/json" }),
             Authorization: `Bearer ${typeof jwt === "function" ? jwt() : jwt}`,
           },
           redirect: "error",
@@ -89,9 +95,14 @@ export function client(
         }
         problem = `HTTP ${response.status}${code}`;
       }
+      // A failed response to a write may still mean Apple applied it.
+      if (method !== "GET")
+        throw new Error(
+          `App Store Connect ${method} ${url.pathname} ${problem}. Check build status before retrying.`,
+        );
       if (attempt === ATTEMPTS) {
         throw new Error(
-          `App Store Connect ${problem} after ${ATTEMPTS} attempts; Apple may be unavailable or rate limiting. Try again later; no changes were made.`,
+          `App Store Connect ${problem} after ${ATTEMPTS} attempts; Apple may be unavailable or rate limiting. Try again later.`,
         );
       }
       const ms = delay(attempt);
@@ -100,12 +111,14 @@ export function client(
       );
       await sleep(ms);
     }
+    if (response.status === 204) return;
     try {
       return await response.json();
     } catch {
       throw new Error("Invalid App Store Connect response.");
     }
   };
+  const get = (path) => request(path, "GET");
   const all = async (path) => {
     const result = [];
     const visited = new Set();
@@ -121,7 +134,12 @@ export function client(
     }
     return result;
   };
-  return { get, all };
+  return {
+    get,
+    all,
+    post: (path, data) => request(path, "POST", data),
+    patch: (path, data) => request(path, "PATCH", data),
+  };
 }
 
 export function nextBuild(local, builds) {
@@ -204,6 +222,7 @@ export async function status(api, appId, version, buildNumber) {
   const state = build.attributes.processingState;
   const result = {
     buildId: build.id,
+    audience: build.attributes.buildAudienceType,
     state,
     expired: build.attributes.expired,
     ready: false,
@@ -219,6 +238,8 @@ export async function status(api, appId, version, buildNumber) {
   );
   return {
     ...result,
+    betaDetailId: detail.data.id,
+    autoNotifyEnabled: detail.data.attributes.autoNotifyEnabled,
     internalState: detail.data.attributes.internalBuildState,
     externalState: detail.data.attributes.externalBuildState,
     groups: groups.map((group) => ({
@@ -236,7 +257,10 @@ export async function status(api, appId, version, buildNumber) {
 const usage = `Usage:
   testflight next-build <current-project-build>
   testflight status <marketing-version> <build-number>
-All Apple requests are read-only. next-build prints a candidate, not a reservation.
+  testflight distribute <marketing-version> <build-number> [--what-to-test <text>]
+distribute assigns the build to externalGroups, submits for beta review if needed,
+and enables automatic notifications. Existing testing notes are preserved.
+next-build and status are read-only.
 status exits 0 for internal group availability, 2 for pending/not available, 1 for errors.`;
 
 export async function main(args) {
@@ -244,32 +268,50 @@ export async function main(args) {
     console.log(usage);
     return 0;
   }
-  if (
-    !(
-      (args[0] === "next-build" && args.length === 2) ||
-      (args[0] === "status" &&
-        args.length === 3 &&
-        /^\d+(?:\.\d+){1,2}$/.test(args[1]) &&
-        /^\d+(?:\.\d+){0,2}$/.test(args[2]))
+  const [command, version, build, flag, notes] = args;
+  if (command === "next-build") {
+    if (args.length !== 2) throw new Error(usage);
+  } else {
+    const withNotes =
+      command === "distribute" &&
+      args.length === 5 &&
+      flag === "--what-to-test" &&
+      notes.trim() &&
+      !notes.startsWith("--");
+    if (
+      !["status", "distribute"].includes(command) ||
+      (args.length !== 3 && !withNotes) ||
+      !/^\d+(?:\.\d+){1,2}$/.test(version) ||
+      !/^\d+(?:\.\d+){0,2}$/.test(build)
     )
-  ) {
-    throw new Error(usage);
+      throw new Error(usage);
   }
-  const { bundleId } = loadConfig();
+  const { bundleId, externalGroups } = loadConfig();
   const api = client(token);
   const target = await app(api, bundleId);
-  if (args[0] === "next-build") {
+  if (command === "next-build") {
     console.log(nextBuild(args[1], await buildHistory(api, target.id)));
     return 0;
   }
-  const result = await status(api, target.id, args[1], args[2]);
+  const result = await status(api, target.id, version, build);
+  if (command === "distribute") {
+    const outcome = await distribute(
+      api,
+      target,
+      result,
+      externalGroups,
+      notes,
+    );
+    console.log(JSON.stringify(outcome, null, 2));
+    return 0;
+  }
   console.log(
     JSON.stringify(
       {
         appId: target.id,
         bundleId,
-        version: args[1],
-        build: args[2],
+        version,
+        build,
         ...result,
       },
       null,

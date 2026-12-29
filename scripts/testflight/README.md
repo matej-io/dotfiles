@@ -6,7 +6,7 @@ needed. Clone/install this dotfiles repository at `~/.config/dotfiles` on anothe
 release machine, or add its `bin` directory to PATH.
 
 ```sh
-cd ~/www/hilma-workspace # also isum-workspace or zenpl.us
+cd ~/Projects/hilma-workspace # also isum-workspace or zenpl.us
 testflight config
 testflight check
 testflight release --dry-run
@@ -20,12 +20,38 @@ testflight --repo ~/www/isum-workspace check
 The release command defaults to `origin/main`, fetches origin, requires the selected
 commit to be on an origin branch, builds in a detached worktree, allocates a build
 number from processed builds and raw uploads, validates the archive, uploads,
-pushes an annotated tag, and waits up to 30 minutes for internal availability.
+pushes an annotated tag, and waits up to 30 minutes for processing. Projects with
+external groups also distribute the processed build by default.
 `--dry-run` archives and exports locally, without uploading or tagging.
-`--ref`, `--version`, `--no-wait`, and `--allow-provisioning-updates` retain their
-existing meanings. Provisioning updates are opt-in. Uploading, external testing,
-and modifying signing accounts are separate actions; do not run a release to test
-the CLI itself.
+Provisioning updates are opt-in. Use the mocked tests below to test the CLI.
+
+## External testing
+
+Set `"externalGroups": ["Hilma External"]` in the project's `config/testflight.json`
+to opt in. Names must match existing external groups for that app exactly.
+Omit the property or set it to `[]` for internal distribution only.
+
+```sh
+testflight release --what-to-test "Try searching for an artist and saving a work."
+testflight release --internal-only
+testflight distribute 2.1.0 99
+```
+
+Each example is a separate action. A normal `testflight release` fills empty
+What to Test notes in the app's primary locale before submission. It defaults to
+“Please test your usual workflows and report any issues through TestFlight.”
+Both commands accept `--what-to-test` and preserve existing nonempty notes.
+The CLI enables automatic notifications, adds missing groups and submits for
+Beta App Review if needed. It exits once submission succeeds, without waiting
+for Apple's approval. The API key needs permission to manage external testing.
+
+`--internal-only` skips external distribution for one release. `--no-wait` skips
+both the processing wait and external distribution. After a timeout, a skipped
+wait, or a distribution error, check `testflight status <version> <build>` and
+use `testflight distribute <version> <build>` to resume without uploading again.
+It checks existing assignments and review state before writing. Notifications
+apply to the whole build, so the CLI stops if another external group is assigned
+before testing starts. The CLI never creates groups or changes tester membership.
 
 ## Project configuration
 
@@ -69,9 +95,10 @@ checking that no active release uses them. API JWTs are regenerated per request,
 including retries, so a long archive or processing wait cannot outlive its token.
 
 Artifacts and logs stay in the configured project directory. `release.json` records
-the app SHA, dotfiles Git revision, profile, allocation, upload outcome, tag, and
-processing result. Upload success, processing success, and internal group
-availability are distinct. If upload outcome is ambiguous, use `testflight status`
+the app SHA, dotfiles Git revision, profile, allocation, upload outcome, tag,
+processing result, and any successful external distribution request. Upload
+success, processing success, and internal group availability are distinct.
+If upload outcome is ambiguous, use `testflight status`
 before rerunning. Status exits 0 for internal availability, 2 for pending/unavailable,
 and 1 for errors. It does not prove tester membership or installation.
 
@@ -84,5 +111,6 @@ node --test ~/.config/dotfiles/scripts/testflight/tests/*.test.mjs
 Tests use generated keys, fake tools, local Git remotes, and mocked Apple responses.
 They exercise all three profiles, archive/export and upload/tag/status paths,
 project-check failures, credential cleanup/redaction, exact app identity, pagination,
-allocation, token renewal, and beta-group availability. They never upload to Apple.
+allocation, token renewal, group assignment, beta review and notifications.
+They never upload to Apple.
 The fixture profiles must be updated alongside intentional project policy changes.
