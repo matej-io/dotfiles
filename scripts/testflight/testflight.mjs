@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { sign } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
-import { loadConfig } from "./config.mjs";
+import { globalOptions, loadConfig } from "./config.mjs";
 import { distribute } from "./distribution.mjs";
 const ORIGIN = "https://api.appstoreconnect.apple.com";
 
@@ -255,15 +255,16 @@ export async function status(api, appId, version, buildNumber) {
 }
 
 const usage = `Usage:
-  testflight next-build <current-project-build>
-  testflight status <marketing-version> <build-number>
-  testflight distribute <marketing-version> <build-number> [--what-to-test <text>]
+  testflight [--app <name>] next-build <current-project-build>
+  testflight [--app <name>] status <marketing-version> <build-number>
+  testflight [--app <name>] distribute <marketing-version> <build-number> [--what-to-test <text>]
 distribute assigns the build to externalGroups, submits for beta review if needed,
 and enables automatic notifications. Existing testing notes are preserved.
 next-build and status are read-only.
 status exits 0 for internal group availability, 2 for pending/not available, 1 for errors.`;
 
-export async function main(args) {
+export async function main(argv) {
+  const { profile, args } = globalOptions(argv);
   if (args.length === 1 && args[0] === "--help") {
     console.log(usage);
     return 0;
@@ -286,7 +287,7 @@ export async function main(args) {
     )
       throw new Error(usage);
   }
-  const { bundleId, externalGroups } = loadConfig();
+  const { bundleId, externalGroups } = loadConfig(undefined, profile);
   const api = client(token);
   const target = await app(api, bundleId);
   if (command === "next-build") {

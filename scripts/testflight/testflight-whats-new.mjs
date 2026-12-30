@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Lists changes merged since the newest commit tagged by `testflight release`.
 import { execFileSync } from "node:child_process";
-import { loadConfig } from "./config.mjs";
+import { commandName, loadConfig } from "./config.mjs";
 import { pathToFileURL } from "node:url";
 
-const usage = `Usage: testflight whats-new [--all] [--to <git-ref>]
+const usage = `Usage: testflight [--app <name>] whats-new [--all] [--to <git-ref>]
 
   --all          Include changes outside the configured app directory.
   --to <ref>     Compare against this ref instead of origin/main.`;
@@ -25,7 +25,7 @@ export function latestTag(tags, prefix = "testflight/") {
     .pop()?.tag;
 }
 
-export function main(args) {
+export function main(args, profile) {
   let all = false;
   let to = "origin/main";
   for (let i = 0; i < args.length; i++) {
@@ -34,7 +34,7 @@ export function main(args) {
     else if (args[i] === "--to" && args[i + 1]) to = args[++i];
     else throw new Error(usage);
   }
-  const config = loadConfig();
+  const config = loadConfig(undefined, profile);
   const git = (gitArgs) =>
     execFileSync("git", gitArgs, {
       encoding: "utf8",
@@ -49,7 +49,7 @@ export function main(args) {
   );
   if (!tag)
     throw new Error(
-      "No testflight/* tags yet. They are created by `testflight release`.",
+      `No ${config.tagPrefix}* tags yet. Tags are created by ${commandName(profile)} release.`,
     );
   const range = `${tag}..${to}`;
   const log = git([

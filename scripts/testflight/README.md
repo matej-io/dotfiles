@@ -25,9 +25,36 @@ external groups also distribute the processed build by default.
 `--dry-run` archives and exports locally, without uploading or tagging.
 Provisioning updates are opt-in. Use the mocked tests below to test the CLI.
 
+## Multiple apps in one repository
+
+Without `--app`, commands keep using `config/testflight.json`. To add an app,
+commit a complete profile at `config/testflight.<name>.json` in the app repository.
+For example, once `config/testflight.agnes.json` exists, use these commands from
+that checkout.
+
+```sh
+testflight config                       # default app
+testflight --app agnes config           # inspect Agnes without credentials
+testflight --app agnes release --dry-run
+testflight --app agnes status 1.0 1
+testflight --app agnes whats-new
+```
+
+Place `--app` and `--repo` before the command, in either order. Use letters,
+digits, hyphens and underscores, starting with a letter or digit. The name
+`secrets` is reserved. Missing or invalid profiles stop the command. No settings
+are inherited from the default app.
+
+Give each app its own `bundleId`, Xcode settings, `appDir`, `tagPrefix` and
+`artifactDir`. For example, use `testflight-agnes/` and `.local/testflight-agnes`
+to keep tags, locks and logs separate. Profiles can reference the same
+credential files and export plists when those apply to both apps. Configure
+external groups per app. The selected release ref must contain the matching
+profile. Repeat `--app` on every command, including recovery after a timeout.
+
 ## External testing
 
-Set `"externalGroups": ["Hilma External"]` in the project's `config/testflight.json`
+Set `"externalGroups": ["Hilma External"]` in the selected profile
 to opt in. Names must match existing external groups for that app exactly.
 Omit the property or set it to `[]` for internal distribution only.
 
@@ -109,7 +136,7 @@ node --test ~/.config/dotfiles/scripts/testflight/tests/*.test.mjs
 ```
 
 Tests use generated keys, fake tools, local Git remotes, and mocked Apple responses.
-They exercise all three profiles, archive/export and upload/tag/status paths,
+They exercise single-app and multi-app repositories, archive/export and upload/tag/status paths,
 project-check failures, credential cleanup/redaction, exact app identity, pagination,
 allocation, token renewal, group assignment, beta review and notifications.
 They never upload to Apple.

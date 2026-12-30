@@ -2,7 +2,7 @@
 async function externalGroups(api, appId, names) {
   if (!names?.length)
     throw new Error(
-      "Configure externalGroups in config/testflight.json first.",
+      "Configure externalGroups in the selected TestFlight profile first.",
     );
   const groups = await api.all(
     `/v1/apps/${encodeURIComponent(appId)}/betaGroups?limit=200`,

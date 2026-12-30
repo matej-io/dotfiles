@@ -24,12 +24,12 @@ import {
   token,
 } from "./testflight.mjs";
 
-import { loadConfig } from "./config.mjs";
+import { commandName, globalOptions, loadConfig } from "./config.mjs";
 import { distribute } from "./distribution.mjs";
 const WAIT_INTERVAL_MS = 30_000;
 const WAIT_LIMIT_MS = 30 * 60_000;
 
-const usage = `Usage: testflight release [options]
+const usage = `Usage: testflight [--app <name>] release [options]
 
 Builds the iOS app from a clean checkout, uploads it to TestFlight, and tags the
 commit as <configured-prefix><version>-<build>. The build number is the highest number
@@ -333,7 +333,8 @@ async function waitForProcessing(api, appId, version, build, external) {
   }
 }
 
-export async function main(args) {
+export async function main(argv) {
+  const { profile, args } = globalOptions(argv);
   const options = parseArgs(args);
   if (options.help) {
     console.log(usage);
@@ -345,7 +346,8 @@ export async function main(args) {
     );
 
   const repo = git(["rev-parse", "--show-toplevel"]);
-  const config = loadConfig(repo);
+  const config = loadConfig(repo, profile);
+  const cli = commandName(profile);
   const external =
     !options.internalOnly && Boolean(config.externalGroups?.length);
   const projectArgs = config.workspace
@@ -412,7 +414,9 @@ export async function main(args) {
     git(["worktree", "add", "--quiet", "--detach", source, sha], repo);
 
     // Use the selected commit's policy; fail if the invoking checkout has drifted.
-    if (JSON.stringify(loadConfig(source)) !== JSON.stringify(config)) {
+    if (
+      JSON.stringify(loadConfig(source, profile)) !== JSON.stringify(config)
+    ) {
       throw new Error(
         "Release config differs at the selected ref. Check out that ref before releasing.",
       );
@@ -625,7 +629,7 @@ export async function main(args) {
       }
     } else if (external) {
       console.log(
-        `  External distribution skipped. After processing, run: testflight distribute ${version} ${build}`,
+        `  External distribution skipped. After processing, run: ${cli} distribute ${version} ${build}`,
       );
     }
     console.log(
@@ -644,7 +648,7 @@ export async function main(args) {
       !["FAILED", "INVALID"].includes(record.processing?.state)
     ) {
       console.error(
-        `Build uploaded and tagged. Check testflight status ${record.version} ${record.build}. To resume external distribution, run: testflight distribute ${record.version} ${record.build}`,
+        `Build uploaded and tagged. Check ${cli} status ${record.version} ${record.build}. To resume external distribution, run: ${cli} distribute ${record.version} ${record.build}`,
       );
     }
     if (record.outcome === "upload-started") {

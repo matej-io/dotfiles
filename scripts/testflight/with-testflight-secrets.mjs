@@ -12,13 +12,13 @@ import { execFileSync } from "node:child_process";
 import { createPrivateKey } from "node:crypto";
 import { opEnvironment, run } from "./with-op-token.mjs";
 
-import { loadConfig } from "./config.mjs";
+import { globalOptions, loadConfig } from "./config.mjs";
 
-const args = process.argv.slice(2);
 const usage =
   "Internal usage: with-testflight-secrets.mjs --check | --xcodebuild <args...> | -- <command> [args...]";
 let directory;
 try {
+  const { profile, args } = globalOptions(process.argv.slice(2));
   if (args[0] === "--help") {
     console.log(usage);
     process.exit(0);
@@ -30,7 +30,7 @@ try {
     )
   )
     throw new Error(usage);
-  const config = loadConfig();
+  const config = loadConfig(undefined, profile);
   let refs;
   try {
     refs = JSON.parse(readFileSync(config.secretsFile, "utf8"));

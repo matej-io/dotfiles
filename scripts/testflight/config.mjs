@@ -105,14 +105,51 @@ export function repoRoot(cwd = process.cwd()) {
   }
 }
 
-export function loadConfig(root = repoRoot()) {
+function configFile(profile) {
+  if (profile === undefined) return "config/testflight.json";
+  if (
+    !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(profile) ||
+    /^secrets$/i.test(profile)
+  )
+    throw new Error("Invalid --app name. Use a profile name such as agnes.");
+  return `config/testflight.${profile}.json`;
+}
+
+// Pass the selected profile explicitly to each child, including the credentials
+// helper. A shell environment variable must never change the default app.
+export function globalOptions(args) {
+  let repo, profile;
+  while (args[0] === "--repo" || args[0] === "--app") {
+    const [flag, value] = args;
+    if (!value || value.startsWith("--"))
+      throw new Error(
+        `${flag} needs a ${flag === "--repo" ? "path" : "name"}.`,
+      );
+    if (flag === "--repo") {
+      if (repo) throw new Error("Duplicate --repo.");
+      repo = value;
+    } else {
+      if (profile) throw new Error("Duplicate --app.");
+      configFile(value);
+      profile = value;
+    }
+    args = args.slice(2);
+  }
+  if (repo) process.chdir(repo);
+  return { profile, args };
+}
+
+export function commandName(profile) {
+  return profile ? `testflight --app ${profile}` : "testflight";
+}
+
+export function loadConfig(root = repoRoot(), profile) {
+  const file = configFile(profile);
   let config;
   try {
-    config = JSON.parse(readFileSync(`${root}/config/testflight.json`, "utf8"));
+    config = JSON.parse(readFileSync(`${root}/${file}`, "utf8"));
   } catch {
-    throw new Error(
-      "Cannot read config/testflight.json in the selected repository.",
-    );
+    throw new Error(`Cannot read ${file} in the selected repository.`);
   }
   return validateConfig(config);
 }

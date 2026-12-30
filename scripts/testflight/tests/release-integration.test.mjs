@@ -22,7 +22,7 @@ const git = (cwd, ...args) =>
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
 
-function fixture(t, name) {
+function fixture(t, name, profile) {
   const root = mkdtempSync(join(tmpdir(), "testflight-integration-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -42,7 +42,35 @@ function fixture(t, name) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text);
   };
-  write(join(repo, "config/testflight.json"), JSON.stringify(c));
+  const policy = profile
+    ? `config/testflight.${profile}.json`
+    : "config/testflight.json";
+  if (profile) {
+    // The default app must remain usable for config but cannot authenticate.
+    write(
+      join(repo, "config/testflight.json"),
+      JSON.stringify({
+        ...c,
+        tokenFile: join(root, "missing-token"),
+      }),
+    );
+    delete c.workspace;
+    delete c.podsDir;
+    Object.assign(c, {
+      name: "Agnes",
+      appName: "Agnes",
+      bundleId: "net.hilma.agnes",
+      scheme: "Agnes",
+      target: "Agnes",
+      project: "apps/agnes/Agnes.xcodeproj",
+      appDir: "apps/agnes",
+      configuration: "Release",
+      externalGroups: ["Agnes External"],
+      tagPrefix: "testflight-agnes/",
+      artifactDir: ".local/testflight-agnes",
+    });
+  }
+  write(join(repo, policy), JSON.stringify(c));
   write(
     join(repo, c.secretsFile),
     JSON.stringify({
@@ -83,7 +111,7 @@ function fixture(t, name) {
   );
   executable(
     "codesign",
-    `if(process.argv.includes('-d')) console.log(JSON.stringify(JSON.parse(require('node:fs').readFileSync('config/testflight.json')).entitlements));`,
+    `if(process.argv.includes('-d')) console.log(JSON.stringify(JSON.parse(require('node:fs').readFileSync('${policy}')).entitlements));`,
   );
   executable("swift", `if(process.env.FAIL_PREFLIGHT)process.exit(2);`);
   executable(
@@ -94,7 +122,7 @@ function fixture(t, name) {
     "xcodebuild",
     `
 const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict');
-const a=process.argv.slice(2), c=JSON.parse(fs.readFileSync('config/testflight.json'));
+const a=process.argv.slice(2), c=JSON.parse(fs.readFileSync('${policy}'));
 fs.appendFileSync(process.env.CALLS,JSON.stringify(a)+'\\n');
 const val=k=>a[a.indexOf(k)+1];
 if(!a.includes('-exportArchive')) {assert.equal(val(c.workspace?'-workspace':'-project'),c.workspace??c.project);assert.equal(val('-configuration'),c.configuration);assert.equal(val('-scheme'),c.scheme);}
@@ -113,14 +141,14 @@ else if(a.includes('archive')) {
     mock,
     `import fs from 'node:fs';
 globalThis.fetch=async (url,options)=>{
- const c=JSON.parse(fs.readFileSync('config/testflight.json'));const u=new URL(url);let data;
+ const c=JSON.parse(fs.readFileSync('${policy}'));const u=new URL(url);let data;
  if(options.method!=='GET'){
    fs.appendFileSync(process.env.WRITES,JSON.stringify([options.method,u.pathname,JSON.parse(options.body).data])+'\\n');
    if(process.env.FAIL_REVIEW && u.pathname==='/v1/betaAppReviewSubmissions') return new Response(null,{status:503});
    return u.pathname.endsWith('/relationships/betaGroups') ? new Response(null,{status:204}) : Response.json({data:{}});
  }
  if(u.pathname==='/v1/apps'){if(u.searchParams.get('filter[bundleId]')!==c.bundleId)throw Error('wrong app');data=[{id:'app',attributes:{bundleId:c.bundleId,primaryLocale:'en-US'}}];}
- else if(u.pathname==='/v1/apps/app/betaGroups')data=[{id:'beta',attributes:{name:'Hilma External',isInternalGroup:false}}];
+ else if(u.pathname==='/v1/apps/app/betaGroups')data=[{id:'beta',attributes:{name:c.externalGroups[0],isInternalGroup:false}}];
  else if(u.pathname==='/v1/builds/build/betaBuildLocalizations')data=[{id:'en',attributes:{locale:'en-US',whatsNew:null}}];
  else if(u.pathname.endsWith('/buildUploads'))data=[{attributes:{cfBundleVersion:'5'}}];
  else if(u.pathname==='/v1/builds')data=u.searchParams.has('filter[version]')?[{id:'build',attributes:{processingState:'VALID',expired:false,buildAudienceType:'APP_STORE_ELIGIBLE'}}]:[{attributes:{version:'5'}}];
@@ -151,7 +179,7 @@ globalThis.fetch=async (url,options)=>{
       encoding: "utf8",
       timeout: 30000,
     });
-  return { root, repo, remote, c, invoke, env };
+  return { root, repo, remote, c, invoke, env, policy };
 }
 
 for (const name of ["hilma", "isum", "calorie"]) {
@@ -310,4 +338,76 @@ test("uncertain review submission is never replayed and gives a recovery command
   assert.match(result.stderr, /HTTP 503/);
   assert.equal(writes(f).length, 4);
   assert.equal(git(f.repo, "tag"), "testflight/2.1.0-6");
+});
+
+test("named app uses its credentials, release policy, tags and external group", (t) => {
+  const f = fixture(t, "hilma", "agnes");
+  const run = (args, env) => {
+    const result = f.invoke(["--app", "agnes", ...args], env);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    return result.stdout;
+  };
+  assert.equal(JSON.parse(f.invoke(["config"]).stdout).name, "Hilma");
+  assert.deepEqual(JSON.parse(run(["config"])), f.c);
+  const reversed = execFileSync(process.execPath, [
+    cli,
+    "--app",
+    "agnes",
+    "--repo",
+    f.repo,
+    "config",
+  ]);
+  assert.deepEqual(JSON.parse(reversed), f.c);
+  assert.match(run(["check"]), /format validated/);
+  assert.equal(run(["next-build", "1"]).trim(), "6");
+  const output = run(["release", "--no-wait"], { EXPECT_UPLOAD: "1" });
+  assert.match(output, /testflight --app agnes distribute 2.1.0 6/);
+  assert.equal(git(f.remote, "tag"), "testflight-agnes/2.1.0-6");
+  const base = join(f.repo, f.c.artifactDir);
+  const record = JSON.parse(
+    readFileSync(join(base, readdirSync(base)[0], "release.json")),
+  );
+  assert.deepEqual(record.config, f.c);
+  assert.equal(existsSync(join(f.repo, ".local/testflight")), false);
+  git(f.repo, "tag", "testflight/2.1.0-999");
+  assert.match(run(["whats-new"]), /Since testflight-agnes\/2.1.0-6/);
+  assert.equal(
+    JSON.parse(run(["status", "2.1.0", "6"])).bundleId,
+    f.c.bundleId,
+  );
+  assert.deepEqual(JSON.parse(run(["distribute", "2.1.0", "6"])).groups, [
+    "Agnes External",
+  ]);
+});
+
+test("named release compares the same profile in the detached worktree", (t) => {
+  const f = fixture(t, "hilma", "agnes");
+  writeFileSync(
+    join(f.repo, f.policy),
+    JSON.stringify({ ...f.c, scheme: "Other" }),
+  );
+  const result = f.invoke(["--app", "agnes", "release", "--dry-run"]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /config differs/);
+  assert.equal(existsSync(f.env.CALLS), false);
+});
+
+test("invalid or missing app selection cannot fall back to the default", (t) => {
+  const f = fixture(t, "hilma");
+  for (const args of [
+    ["--app"],
+    ["--app", "../other", "config"],
+    ["--app", "secrets", "config"],
+    ["--app", "agnes", "--app", "other", "config"],
+    ["release", "--app", "agnes"],
+  ]) {
+    const result = f.invoke(args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--app/);
+  }
+  const missing = f.invoke(["--app", "unknown", "release"]);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /config\/testflight\.unknown\.json/);
+  assert.equal(existsSync(f.env.CALLS), false);
+  assert.equal(existsSync(f.env.WRITES), false);
 });

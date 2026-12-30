@@ -1,8 +1,8 @@
 import { fileURLToPath } from "node:url";
-import { repoRoot, loadConfig } from "./config.mjs";
+import { globalOptions, repoRoot, loadConfig } from "./config.mjs";
 import { run } from "./with-op-token.mjs";
 
-const usage = `Usage: testflight [--repo <path>] <command> [options]
+const usage = `Usage: testflight [--repo <path>] [--app <name>] <command> [options]
 
   check                         Validate credential formats (no Apple request)
   config                        Display the project profile (no credentials)
@@ -13,14 +13,11 @@ const usage = `Usage: testflight [--repo <path>] <command> [options]
   whats-new [--all]             Changes since the most recent TestFlight tag
 
 release --dry-run exports locally without uploading or tagging.
-Use <command> --help for options. Project policy: config/testflight.json.`;
+Default: config/testflight.json. --app <name> selects config/testflight.<name>.json.
+Use <command> --help for options.`;
 
-export async function main(args) {
-  if (args[0] === "--repo") {
-    if (!args[1]) throw new Error("--repo needs a path.");
-    process.chdir(args[1]);
-    args = args.slice(2);
-  }
+export async function main(argv) {
+  const { profile, args } = globalOptions(argv);
   const [command, ...rest] = args;
   if (!command || command === "--help" || command === "-h") {
     console.log(usage);
@@ -38,6 +35,8 @@ export async function main(args) {
     ].includes(command)
   )
     throw new Error(usage);
+  if (rest.includes("--app") || rest.includes("--repo"))
+    throw new Error("Put --app and --repo before the command.");
   const file = (name) => fileURLToPath(new URL(name, import.meta.url));
   // Help must not require credentials or even a configured checkout.
   if (rest.length === 1 && rest[0] === "--help") {
@@ -48,8 +47,9 @@ export async function main(args) {
     console.log(usage);
     return 0;
   }
-  process.chdir(repoRoot());
-  const config = loadConfig();
+  const root = repoRoot();
+  process.chdir(root);
+  const config = loadConfig(root, profile);
   if (command === "config") {
     if (rest.length) throw new Error("config takes no arguments.");
     console.log(JSON.stringify(config, null, 2));
@@ -58,15 +58,17 @@ export async function main(args) {
   if (command === "check" && rest.length)
     throw new Error("check takes no arguments.");
   if (command === "whats-new")
-    return (await import("./testflight-whats-new.mjs")).main(rest);
+    return (await import("./testflight-whats-new.mjs")).main(rest, profile);
+  const selection = profile ? ["--app", profile] : [];
   const child =
     command === "release"
-      ? [file("testflight-release.mjs"), ...rest]
-      : [file("testflight.mjs"), command, ...rest];
+      ? [file("testflight-release.mjs"), ...selection, ...rest]
+      : [file("testflight.mjs"), ...selection, command, ...rest];
   return run(
     process.execPath,
     [
       file("with-testflight-secrets.mjs"),
+      ...selection,
       ...(command === "check"
         ? ["--check"]
         : ["--", process.execPath, ...child]),
